@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Sales AI</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#17212b;--soft:#586674;--line:#d8dee4;--go:#0a6b5d;--go-bg:#e1f1ee;--warn:#9a4a00;--warn-bg:#fdf0e0;--bad:#a5263a;--bad-bg:#fbe8eb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px 14px;white-space:nowrap}
+button:hover{border-color:var(--soft)}
+button:disabled{opacity:.5;cursor:default}
+button.main{background:var(--go);border-color:var(--go);color:#fff;font-weight:600}
+:focus-visible{outline:3px solid #7cc5b9;outline-offset:1px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;padding:16px 24px;background:var(--card);border-bottom:1px solid var(--line)}
+h1{font-size:19px;margin:0}h1 span{font-weight:400;color:var(--soft)}
+h2{font-size:22px;line-height:1.25;margin:0}h3{font-size:15px;margin:0}p{margin:0}
+.stats{display:flex;gap:24px;color:var(--soft)}.stats b{color:var(--ink);font-size:18px;margin-right:5px;font-variant-numeric:tabular-nums}
+.links{display:flex;flex-wrap:wrap;gap:6px 16px;margin-left:auto;font-size:13px;color:var(--soft)}
+.links i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#b6c0c9;margin-right:6px}.links .on i{background:var(--go)}
+main{display:grid;grid-template-columns:minmax(300px,380px) 1fr;gap:20px;max-width:1280px;margin:0 auto;padding:20px 24px}
+.bar{display:flex;gap:8px;align-items:center;margin-bottom:12px}.bar h3{flex:1}
+#leads{display:grid;gap:8px}
+#campaign{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;max-width:1232px;margin:20px auto 0;padding:14px 20px;background:var(--card);border:1px solid var(--line);border-radius:10px}
+#campaign p{flex:1;min-width:220px}
+.tabs{display:flex;gap:6px;margin-bottom:10px;align-items:center;flex-wrap:wrap}.tabs button{padding:4px 11px;font-size:13.5px}.tabs button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}
+.tabs a{margin-left:auto;font-size:13.5px;color:var(--go)}
+.lead{display:grid;grid-template-columns:44px 1fr;gap:12px;width:100%;text-align:left;white-space:normal;padding:12px}
+.lead.on{border-color:var(--go);box-shadow:inset 3px 0 0 var(--go)}
+.score{font-size:20px;font-weight:650;text-align:center;font-variant-numeric:tabular-nums;align-self:center}
+.score.none{color:#9aa6b1;font-weight:400}
+.soft{color:var(--soft);font-size:13.5px}
+.tag{display:inline-block;border-radius:5px;padding:1px 7px;font-size:12.5px;background:#e8ecf0;color:#3d4a56}
+.tag.good{background:var(--go-bg);color:var(--go)}.tag.warn{background:var(--warn-bg);color:var(--warn)}.tag.bad{background:var(--bad-bg);color:var(--bad)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;margin-bottom:16px}
+.top{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:flex-start}
+.acts{display:flex;gap:8px;flex-wrap:wrap}
+.next{margin-top:16px;padding:12px 14px;background:var(--go-bg);border-radius:8px}
+.talk{display:grid;gap:10px;margin:16px 0}
+.t{max-width:78%;padding:9px 13px;border-radius:12px;background:#eef1f4;overflow-wrap:anywhere}
+.t.prospect{justify-self:end;background:var(--ink);color:#fff}
+.t small{display:block;font-size:12px;color:var(--soft)}.t.prospect small{color:#b9c4ce}
+form.say{display:flex;gap:8px}form.say input{flex:1;min-width:0}
+select{font:inherit;border:1px solid var(--line);border-radius:8px;padding:8px;background:#fff;max-width:230px}
+input,textarea{width:100%;border:1px solid #b6c0c9;border-radius:8px;padding:8px 11px;background:#fff}
+.tasks{display:grid;gap:6px;border-top:1px solid var(--line);padding-top:12px;font-size:13.5px}
+.tasks div{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.tasks b{width:88px;font-weight:600}
+dialog{border:0;border-radius:12px;padding:24px;width:min(460px,92vw)}dialog::backdrop{background:#17212b80}
+dialog form{display:grid;gap:12px}label{display:grid;gap:4px;font-size:13.5px;font-weight:600}
+label input,label textarea{font-weight:400;font-size:15px}label.check{display:flex;gap:8px;align-items:flex-start;font-weight:400}label.check input{width:auto;margin-top:4px}
+#msg{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;border-radius:8px;max-width:90vw}
+#msg:empty{display:none}
+@media(max-width:820px){main{grid-template-columns:1fr;padding:16px}#campaign{margin:16px 16px 0}.links{margin-left:0}.t{max-width:90%}}
+</style>
+<header>
+  <h1>Sales AI <span id="company"></span></h1>
+  <div class="stats" id="stats"></div>
+  <div class="links" id="links"></div>
+</header>
+<section id="campaign"></section>
+<main>
+  <section>
+    <div class="bar"><h3>Leads, best first</h3><button id="add">Add lead</button><button id="csv">Import CSV</button></div>
+    <div class="tabs" id="tabs"></div>
+    <div id="leads"></div>
+    <input type="file" id="file" accept=".csv,text/csv" hidden>
+  </section>
+  <section id="detail"></section>
+</main>
+<dialog id="dlg"><form method="dialog" id="leadform">
+  <h2>Add lead</h2>
+  <label>Name<input name="name" required></label>
+  <label>Phone, with country code<input name="phone" required placeholder="+91 98765 43210"></label>
+  <label>Company<input name="company"></label>
+  <label>Job title<input name="title"></label>
+  <label>Email<input name="email" type="email"></label>
+  <label>Notes<textarea name="notes" rows="2"></textarea></label>
+  <label class="check"><input type="checkbox" name="consent">This person agreed to receive an automated AI call</label>
+  <div class="acts"><button class="main" value="save">Save lead</button><button type="button" id="cancel">Cancel</button></div>
+</form></dialog>
+<div id="msg" role="status"></div>
+<script>
+const $ = id => document.getElementById(id);
+// All text goes in through textContent, so nothing a prospect says can run as code.
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null && k !== false)); return e; };
+const LABEL = {new:'New',retry:'Call again',meeting:'Meeting booked',nurture:'Wants info',lost:'Not interested',do_not_call:'Do not call',unreachable:'Unreachable',
+  send_info:'Wants info',not_interested:'Not interested',no_answer:'No answer',no_outcome:'No outcome',failed:'Failed',done:'Done',pending:'Waiting',running:'Running',skipped:'Skipped',
+  summarize:'Summary',crm:'HubSpot',sms:'Text',email:'Email'};
+const TONE = {meeting:'good',done:'good',nurture:'warn',send_info:'warn',pending:'warn',running:'warn',do_not_call:'bad',failed:'bad'};
+const SOURCE = {claude:'Claude',rules:'Backup rules',script:'Script'};
+const tag = s => el('span', {className:'tag ' + (TONE[s] || ''), textContent: LABEL[s] || s});
+const GROUPS = {All: () => true, Interested: l => ['meeting','nurture'].includes(l.status), 'Not interested': l => ['lost','do_not_call'].includes(l.status), 'To call': l => ['new','retry'].includes(l.status)};
+let group = 'All', state, selected, shown = '', busy = false, voice = true, timer;
+
+function say(text) { $('msg').textContent = text; clearTimeout(timer); timer = setTimeout(() => $('msg').textContent = '', 5000); }
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json','X-Sales-AI':'1'}, body: JSON.stringify(body)});
+  const data = await r.json();
+  if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Please check the details and try again');
+  return data;
+}
+const attempt = fn => async (...a) => { try { await fn(...a); } catch (e) { say(e.message); } };
+
+async function refresh(force) {
+  state = await api('/api/state');
+  const s = state.stats;
+  $('company').textContent = 'for ' + state.company;
+  $('stats').replaceChildren(...[['call',s.calls],['conversation',s.conversations],['meeting',s.meetings]].map(([k,v]) => el('span',{}, el('b',{textContent:v}), k + (v === 1 ? '' : 's'))));
+  $('links').replaceChildren(...Object.entries(state.connected).map(([k,on]) => el('span',{className:on?'on':''}, el('i'), k + (on ? ' connected' : ' off'))));
+  if (!selected && state.leads.length) selected = state.leads[0].id;
+  const c = state.campaign;
+  $('campaign').replaceChildren(
+    el('p',{}, el('b',{textContent: c.running ? `Calling: ${c.active} of ${c.lines} lines in use` : 'Campaign ' + (c.active ? `paused, ${c.active} calls finishing` : 'not running')}), el('br'),
+      el('span',{className:'soft', textContent: c.message || (state.connected.Phone ? `${c.waiting} leads ready to call` : 'Connect Twilio in .env to call real phones. Demo calls work without it.')})),
+    c.running ? el('button',{textContent:'Pause campaign', onclick:attempt(async()=>{ await api('/api/campaign/pause',{}); await refresh(); })})
+      : el('button',{className:'main', textContent:'Start campaign', disabled:!state.connected.Phone || !c.waiting, onclick:attempt(async()=>{
+          if (!confirm(`Call ${c.waiting} real phone numbers, up to ${c.lines} at a time? Twilio charges for each call.`)) return;
+          await api('/api/campaign/start',{}); await refresh(); })}));
+  $('tabs').replaceChildren(...Object.entries(GROUPS).map(([name, fits]) => {
+    const b = el('button',{textContent:`${name} ${state.leads.filter(fits).length}`, onclick:attempt(async()=>{ group = name; await refresh(); })});
+    b.setAttribute('aria-pressed', name === group); return b; }),
+    group === 'Interested' && state.leads.some(GROUPS.Interested) ? el('a',{href:'/api/interested.csv', textContent:'Download CSV'}) : '');
+  // Long lists are cut to keep the page fast; the CSV download is always complete.
+  const list = state.leads.filter(GROUPS[group]).slice(0, 200);
+  $('leads').replaceChildren(...(list.length ? list.map(l => {
+    const b = el('button', {className:'lead' + (l.id === selected ? ' on' : ''), onclick: attempt(async () => { selected = l.id; await refresh(true); })},
+      el('span',{className:'score' + (l.score == null ? ' none' : ''), textContent: l.score ?? '–', title:'Score out of 100'}),
+      el('span',{}, el('b',{textContent:l.name}), ' ', tag(l.status), el('br'), el('span',{className:'soft', textContent:[l.title,l.company].filter(Boolean).join(', ')})));
+    return b; }) : [el('p',{className:'soft', textContent: state.leads.length ? 'No leads in this group yet.' : 'No leads yet. Import sample_leads.csv to try a demo call.'})]));
+  if (selected) await detail(force);
+}
+
+async function detail(force) {
+  const d = await api('/api/leads/' + selected), key = JSON.stringify(d);
+  if (key === shown && !force) return;   // don't redraw while someone is typing
+  const draft = $('say')?.value || '', focused = document.activeElement?.id === 'say';
+  shown = key;
+  const l = d.lead, active = d.calls.find(c => c.status === 'active');
+  $('detail').replaceChildren(
+    el('div',{className:'card'},
+      el('div',{className:'top'},
+        el('div',{}, el('h2',{textContent:l.name}), el('p',{textContent:[l.title,l.company].filter(Boolean).join(', ')}),
+          el('p',{className:'soft', textContent:[l.phone,l.email,l.consent?'Consent recorded':'No consent recorded'].filter(Boolean).join('  ·  ')}),
+          l.notes && el('p',{className:'soft', textContent:l.notes})),
+        el('div',{className:'acts'},
+          el('button',{className:'main', textContent:'Start demo call', disabled:!!active || l.status==='do_not_call', onclick:attempt(async()=>{ await api(`/api/leads/${l.id}/demo`,{}); await refresh(true); speakLast(); $('say')?.focus(); })}),
+          state.connected.Phone && el('button',{textContent:'Call their phone', disabled:!!active || l.status==='do_not_call', onclick:attempt(async()=>{ if(!confirm(`Call ${l.name} on ${l.phone} now?`)) return; await api(`/api/leads/${l.id}/call`,{}); await refresh(true); })}))),
+      l.next_step && el('p',{className:'next'}, el('b',{textContent:'Next step: '}), l.next_step)),
+    ...d.calls.map(callCard));
+  if ($('say')) { $('say').value = draft; if (focused) $('say').focus(); }
+}
+
+function callCard(c) {
+  const live = c.status === 'active', demo = c.channel === 'demo';
+  return el('div',{className:'card'},
+    el('div',{className:'top'},
+      el('div',{}, el('h3',{textContent:(demo?'Demo call':'Phone call') + (live?' in progress':'')}), el('p',{className:'soft',textContent:new Date(c.started_at*1000).toLocaleString() + (c.duration ? `  ·  ${c.duration} seconds` : '')})),
+      live ? (demo && el('div',{className:'acts'},
+        el('button',{textContent: voice ? 'Voice on' : 'Voice off', onclick:e=>{ voice=!voice; e.target.textContent=voice?'Voice on':'Voice off'; voice ? speakLast() : speechSynthesis.cancel(); }}),
+        voicePicker(),
+        el('button',{textContent:'Hang up', onclick:attempt(async()=>{ speechSynthesis.cancel(); await api(`/api/calls/${c.id}/hangup`,{}); await refresh(true); })}))) : tag(c.outcome)),
+    c.summary && el('p',{style:'margin-top:10px',textContent:c.summary}),
+    c.meeting_time && el('p',{className:'soft',textContent:'Time given: ' + c.meeting_time}),
+    el('div',{className:'talk'}, ...c.turns.map(t => el('div',{className:'t '+t.role}, el('small',{textContent: t.role==='agent' ? 'Agent, ' + (SOURCE[t.source]||'') : 'Prospect'}), t.text || '(silence)'))),
+    live && demo && sayForm(c),
+    c.tasks.length > 0 && el('div',{className:'tasks'}, ...c.tasks.map(t => el('div',{}, el('b',{textContent:LABEL[t.kind]}), tag(t.status), el('span',{className:'soft',textContent:t.detail}),
+      t.status==='failed' && el('button',{textContent:'Retry',onclick:attempt(async()=>{ await api(`/api/tasks/${t.id}/retry`,{}); await refresh(true); })})))));
+}
+
+function sayForm(c) {
+  const n = Math.max(...c.turns.map(t => t.n)) + 1;
+  const input = el('input',{id:'say',placeholder:'Answer as the prospect',autocomplete:'off',maxLength:1000});
+  input.setAttribute('aria-label','Answer as the prospect');
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const form = el('form',{className:'say',onsubmit:attempt(async e=>{
+      e.preventDefault(); if (busy || !input.value.trim()) return;
+      busy = true; send.disabled = true; send.textContent = 'Thinking…';
+      try { await api(`/api/calls/${c.id}/say`,{n, text:input.value}); input.value=''; await refresh(true); speakLast(); $('say')?.focus(); }
+      finally { busy = false; send.disabled = false; send.textContent = 'Say it'; } })});
+  const send = el('button',{className:'main',textContent:'Say it'});
+  const mic = Rec && el('button',{type:'button',textContent:'Speak',onclick:()=>{
+    const r = new Rec(); r.lang='en-US'; speechSynthesis.cancel(); mic.textContent='Listening…'; voice = true;
+    r.onresult = e => { input.value = e.results[0][0].transcript; form.requestSubmit(); };
+    r.onerror = e => say('Microphone: ' + e.error); r.onend = () => mic.textContent='Speak'; r.start(); }});
+  form.append(input, ...(mic ? [mic] : []), send);
+  return form;
+}
+function speakLast() {
+  if (!voice) return;
+  const last = [...document.querySelector('.talk')?.querySelectorAll('.t.agent') || []].pop();
+  if (!last) return;
+  speechSynthesis.cancel();
+  const v = currentVoice();
+  // One sentence at a time: it sounds more natural, and some browsers cut off long passages.
+  for (const part of last.lastChild.textContent.match(/[^.!?]+[.!?]*\s*/g) || []) {
+    const u = new SpeechSynthesisUtterance(part);
+    if (v) { u.voice = v; u.lang = v.lang; }
+    speechSynthesis.speak(u);
+  }
+}
+
+// ---- voices: rank what the browser offers, most natural first ----
+const quality = v => (/natural/i.test(v.name) ? 100 : /premium|enhanced|siri/i.test(v.name) ? 70 : /google/i.test(v.name) ? 50 : 0)
+  + (/multilingual/i.test(v.name) ? 5 : 0) + (/^en[-_]US/i.test(v.lang) ? 4 : /^en[-_](GB|IN)/i.test(v.lang) ? 2 : 0)
+  + (/\b(ava|emma|aria|jenny|samantha|neerja)/i.test(v.name) ? 3 : 0);
+const voices = () => speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)).sort((a, b) => quality(b) - quality(a));
+let chosen = ''; try { chosen = localStorage.getItem('voice') || ''; } catch {}
+const currentVoice = () => voices().find(v => v.voiceURI === chosen) || voices()[0];
+function fillVoices(select) {
+  const now = currentVoice();
+  select.replaceChildren(...voices().map(v => el('option', {value: v.voiceURI, textContent: v.name.replace(/^Microsoft | Online|\s*- English.*$/g, '') + ', ' + v.lang, selected: v === now})));
+  select.hidden = !now;
+}
+function voicePicker() {
+  const select = el('select', {id: 'voices', title: 'Agent voice', onchange: () => {
+    chosen = select.value; try { localStorage.setItem('voice', chosen); } catch {} speakLast(); }});
+  select.setAttribute('aria-label', 'Agent voice');
+  fillVoices(select);
+  return select;
+}
+// Browsers load their voice list late, so fill the picker again once it arrives.
+speechSynthesis.onvoiceschanged = () => { if ($('voices')) fillVoices($('voices')); };
+
+$('add').onclick = () => { $('leadform').reset(); $('dlg').showModal(); };
+$('cancel').onclick = () => $('dlg').close();
+$('leadform').onsubmit = attempt(async e => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target)); f.consent = !!f.consent;
+  const r = await api('/api/leads', f); selected = r.id; $('dlg').close(); await refresh(true);
+  say(r.added ? 'Lead saved' : 'This number already existed, so the details were merged');
+});
+$('csv').onclick = () => $('file').click();
+$('file').onchange = attempt(async e => {
+  const r = await api('/api/leads/import', {csv: await e.target.files[0].text()}); e.target.value = '';
+  await refresh(true); say(`${r.added} added, ${r.merged} merged` + (r.errors.length ? `, ${r.errors.length} skipped. ${r.errors[0]}` : ''));
+});
+attempt(refresh)(true);
+setInterval(() => { if (!busy) refresh().catch(() => {}); }, 2500);
+</script>
+</html>

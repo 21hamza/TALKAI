@@ -1,0 +1,24 @@
+# What the agent sells. Replace this fictional example with a real offer.
+company = "BrightDesk"
+agent_name = "Maya"
+opening_pitch = "We help small support teams answer customer emails faster."
+goal = "Find out how they handle customer support today and, if it's a fit, book a 20-minute demo."
+booking_url = "https://example.com/book"
+
+# The agent may only state these facts. The first one is also used when Claude is unavailable.
+facts = [
+  "BrightDesk drafts replies to customer emails, and a person approves each one before it is sent.",
+  "It connects to Gmail and Outlook, and setup takes about a day.",
+  "Plans start at 49 dollars per month for up to five people.",
+  "There is a 14-day free trial with no card required.",
+]
+
+email_subject = "The BrightDesk information you asked for"
+email_body = """Hi {name},
+
+Thanks for taking our call. BrightDesk drafts replies to customer emails, and your team approves each one before it goes out. Setup takes about a day, and there is a 14-day free trial.
+
+If you'd like a demo, just reply with a time that suits you.
+
+{company}
+"""
