@@ -92,7 +92,8 @@ const TONE = {meeting:'good',done:'good',nurture:'warn',send_info:'warn',pending
 const SOURCE = {claude:'Claude',rules:'Backup rules',script:'Script'};
 const tag = s => el('span', {className:'tag ' + (TONE[s] || ''), textContent: LABEL[s] || s});
 const GROUPS = {All: () => true, Interested: l => ['meeting','nurture'].includes(l.status), 'Not interested': l => ['lost','do_not_call'].includes(l.status), 'To call': l => ['new','retry'].includes(l.status)};
-let group = 'All', state, selected, shown = '', busy = false, voice = true, timer;
+const MOOD = {positive:'sounds positive',curious:'sounds curious',hesitant:'sounds hesitant',annoyed:'sounds annoyed',rushed:'sounds rushed'};
+let group = 'All', state, selected, shown = '', voice = true, timer;
 
 function say(text) { $('msg').textContent = text; clearTimeout(timer); timer = setTimeout(() => $('msg').textContent = '', 5000); }
 async function api(path, body) {
@@ -137,6 +138,8 @@ async function detail(force) {
   if (key === shown && !force) return;   // don't redraw while someone is typing
   const draft = $('say')?.value || '', focused = document.activeElement?.id === 'say';
   shown = key;
+  const demo = d.calls.find(c => c.live_token);
+  if (demo && live?.id !== demo.id) { live?.close(); live = new Live(demo); }
   const l = d.lead, active = d.calls.find(c => c.status === 'active');
   $('detail').replaceChildren(
     el('div',{className:'card'},
@@ -145,59 +148,136 @@ async function detail(force) {
           el('p',{className:'soft', textContent:[l.phone,l.email,l.consent?'Consent recorded':'No consent recorded'].filter(Boolean).join('  ·  ')}),
           l.notes && el('p',{className:'soft', textContent:l.notes})),
         el('div',{className:'acts'},
-          el('button',{className:'main', textContent:'Start demo call', disabled:!!active || l.status==='do_not_call', onclick:attempt(async()=>{ await api(`/api/leads/${l.id}/demo`,{}); await refresh(true); speakLast(); $('say')?.focus(); })}),
+          el('button',{className:'main', textContent:'Start demo call', disabled:!!active || l.status==='do_not_call', onclick:attempt(async()=>{ await api(`/api/leads/${l.id}/demo`,{}); await refresh(true); $('say')?.focus(); })}),
           state.connected.Phone && el('button',{textContent:'Call their phone', disabled:!!active || l.status==='do_not_call', onclick:attempt(async()=>{ if(!confirm(`Call ${l.name} on ${l.phone} now?`)) return; await api(`/api/leads/${l.id}/call`,{}); await refresh(true); })}))),
       l.next_step && el('p',{className:'next'}, el('b',{textContent:'Next step: '}), l.next_step)),
     ...d.calls.map(callCard));
   if ($('say')) { $('say').value = draft; if (focused) $('say').focus(); }
 }
 
+const bubble = (role, label, text, extra = '') => el('div',{className:`t ${role} ${extra}`}, el('small',{textContent:label}), text);
+function talk(c) {
+  const box = el('div',{className:'talk'}, ...c.turns.map(t => t.role === 'agent'
+    ? bubble('agent', 'Agent, ' + (SOURCE[t.source]||'') + (t.interrupted ? ', interrupted' : ''), t.interrupted ? t.text + ' —' : t.text)
+    : bubble('prospect', 'Prospect' + (MOOD[t.mood] ? ', ' + MOOD[t.mood] : ''), t.text || '(silence)')));
+  box.dataset.call = c.id;
+  // The reply being spoken right now isn't saved yet, so draw it from memory.
+  if (live?.id === c.id && live.buffer && !c.turns.some(t => t.role === 'agent' && t.n === live.turn)) box.append(bubble('agent', 'Agent', live.buffer, 'now'));
+  return box;
+}
 function callCard(c) {
-  const live = c.status === 'active', demo = c.channel === 'demo';
+  const active = c.status === 'active', demo = c.channel === 'demo';
   return el('div',{className:'card'},
     el('div',{className:'top'},
-      el('div',{}, el('h3',{textContent:(demo?'Demo call':'Phone call') + (live?' in progress':'')}), el('p',{className:'soft',textContent:new Date(c.started_at*1000).toLocaleString() + (c.duration ? `  ·  ${c.duration} seconds` : '')})),
-      live ? (demo && el('div',{className:'acts'},
-        el('button',{textContent: voice ? 'Voice on' : 'Voice off', onclick:e=>{ voice=!voice; e.target.textContent=voice?'Voice on':'Voice off'; voice ? speakLast() : speechSynthesis.cancel(); }}),
+      el('div',{}, el('h3',{textContent:(demo?'Demo call':'Phone call') + (active?' in progress':'')}), el('p',{className:'soft',textContent:new Date(c.started_at*1000).toLocaleString() + (c.duration ? `  ·  ${c.duration} seconds` : '')})),
+      active ? (demo && el('div',{className:'acts'},
+        el('button',{textContent: voice ? 'Voice on' : 'Voice off', onclick:e=>{ voice=!voice; e.target.textContent=voice?'Voice on':'Voice off'; if (!voice) { speechSynthesis.cancel(); if (live) live.talking = 0; } }}),
         voicePicker(),
-        el('button',{textContent:'Hang up', onclick:attempt(async()=>{ speechSynthesis.cancel(); await api(`/api/calls/${c.id}/hangup`,{}); await refresh(true); })}))) : tag(c.outcome)),
+        el('button',{textContent:'Hang up', onclick:attempt(async()=>{ live?.close(); await api(`/api/calls/${c.id}/hangup`,{}); await refresh(true); })}))) : tag(c.outcome)),
     c.summary && el('p',{style:'margin-top:10px',textContent:c.summary}),
     c.meeting_time && el('p',{className:'soft',textContent:'Time given: ' + c.meeting_time}),
-    el('div',{className:'talk'}, ...c.turns.map(t => el('div',{className:'t '+t.role}, el('small',{textContent: t.role==='agent' ? 'Agent, ' + (SOURCE[t.source]||'') : 'Prospect'}), t.text || '(silence)'))),
-    live && demo && sayForm(c),
+    talk(c),
+    active && demo && sayForm(c),
     c.tasks.length > 0 && el('div',{className:'tasks'}, ...c.tasks.map(t => el('div',{}, el('b',{textContent:LABEL[t.kind]}), tag(t.status), el('span',{className:'soft',textContent:t.detail}),
       t.status==='failed' && el('button',{textContent:'Retry',onclick:attempt(async()=>{ await api(`/api/tasks/${t.id}/retry`,{}); await refresh(true); })})))));
 }
 
 function sayForm(c) {
-  const n = Math.max(...c.turns.map(t => t.n)) + 1;
-  const input = el('input',{id:'say',placeholder:'Answer as the prospect',autocomplete:'off',maxLength:1000});
+  const input = el('input',{id:'say',placeholder:'Answer as the prospect. You can interrupt at any time.',autocomplete:'off',maxLength:1000});
   input.setAttribute('aria-label','Answer as the prospect');
-  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const form = el('form',{className:'say',onsubmit:attempt(async e=>{
-      e.preventDefault(); if (busy || !input.value.trim()) return;
-      busy = true; send.disabled = true; send.textContent = 'Thinking…';
-      try { await api(`/api/calls/${c.id}/say`,{n, text:input.value}); input.value=''; await refresh(true); speakLast(); $('say')?.focus(); }
-      finally { busy = false; send.disabled = false; send.textContent = 'Say it'; } })});
-  const send = el('button',{className:'main',textContent:'Say it'});
-  const mic = Rec && el('button',{type:'button',textContent:'Speak',onclick:()=>{
-    const r = new Rec(); r.lang='en-US'; speechSynthesis.cancel(); mic.textContent='Listening…'; voice = true;
-    r.onresult = e => { input.value = e.results[0][0].transcript; form.requestSubmit(); };
-    r.onerror = e => say('Microphone: ' + e.error); r.onend = () => mic.textContent='Speak'; r.start(); }});
-  form.append(input, ...(mic ? [mic] : []), send);
-  return form;
+  const form = el('form',{className:'say',onsubmit:e=>{ e.preventDefault(); const text = input.value.trim(); if (text && live?.send(text)) input.value = ''; }});
+  form.append(input, ...(Recognition ? [el('button',{id:'mic',type:'button',textContent: live?.listening ? 'Stop listening' : 'Talk hands-free', onclick:()=>live?.toggleMic()})] : []),
+    el('button',{className:'main',textContent:'Say it'}));
+  return el('div',{}, form, el('p',{className:'soft', id:'hearing', style:'margin-top:8px;min-height:1.5em', textContent: live?.status || ''}));
 }
-function speakLast() {
-  if (!voice) return;
-  const last = [...document.querySelector('.talk')?.querySelectorAll('.t.agent') || []].pop();
-  if (!last) return;
-  speechSynthesis.cancel();
-  const v = currentVoice();
-  // One sentence at a time: it sounds more natural, and some browsers cut off long passages.
-  for (const part of last.lastChild.textContent.match(/[^.!?]+[.!?]*\s*/g) || []) {
-    const u = new SpeechSynthesisUtterance(part);
+
+// ---- live demo call: the same messages that Twilio exchanges with the server ----
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const BACKCHANNEL = /^((uh|mm|mhm|hmm|ah|oh|yeah|yep|yes|ok|okay|right|sure|i see|got it|huh)[\s,.]*)+$/i;
+const CUT_IN = /^(no|stop|wait|hold on|sorry|excuse me|but|actually|hang on|what)\b/i;
+const UNFINISHED = /\b(and|but|so|or|because|um|uh|the|a|to|my|is|with|if|like)[\s,.]*$/i;
+const DELIVERY = {cheerful:[1.06,1.12], warm:[1,1.05], curious:[1.02,1.08], calm:[.94,.97], sympathetic:[.92,.95], amused:[1.04,1.1]};
+const wordsOf = t => t.toLowerCase().match(/[a-z0-9']+/g) || [];
+let live = null;
+
+class Live {
+  constructor(call) { this.id = call.id; this.token = call.live_token; this.tries = 0; this.reset(); this.connect(); }
+  reset() { this.buffer = ''; this.queued = ''; this.heard = ''; this.full = ''; this.talking = 0; this.locked = 0; this.round = (this.round || 0) + 1; }
+  connect() {
+    this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live/${this.id}/${this.token}`);
+    this.ws.onopen = () => this.tries = 0;
+    this.ws.onmessage = e => this.receive(JSON.parse(e.data));
+    this.ws.onclose = () => { if (live !== this) return; if (this.tries++ < 3) setTimeout(() => live === this && this.connect(), 600); else { this.close(); refresh(true).catch(() => {}); } };
+  }
+  close() { if (live === this) live = null; this.stopMic(); speechSynthesis.cancel(); this.ws.close(); }
+  show(text) { this.status = text; if ($('hearing')) $('hearing').textContent = text; }
+
+  receive(m) {
+    if (m.type === 'end') { this.close(); refresh(true).catch(() => {}); return; }
+    if (m.type !== 'text' || m.n === this.cutTurn) return;          // words still arriving from a reply we cut off
+    if (m.n !== this.turn) { this.turn = m.n; this.reset(); }
+    this.tone = m.tone; this.full += m.token; this.queued += m.token;
+    if (m.n > 0 && m.token) { this.buffer += m.token; this.draw(); }  // turn 0 is already on the page
+    // Speak whole sentences as soon as they are ready, without waiting for the rest.
+    const cut = m.last ? this.queued.length : Math.max(...['. ','? ','! '].map(p => this.queued.lastIndexOf(p))) + 1;
+    if (cut > 0) { for (const part of this.queued.slice(0, cut).match(/[^.!?]+[.!?]*\s*/g) || []) this.speak(part, m.interruptible === false); this.queued = this.queued.slice(cut); }
+    if (m.last) setTimeout(() => refresh(true).catch(() => {}), 150);
+  }
+  draw() {
+    const box = document.querySelector(`[data-call="${this.id}"]`); if (!box) return;
+    let t = box.querySelector('.now'); if (!t) box.append(t = bubble('agent', 'Agent', '', 'now'));
+    t.lastChild.textContent = this.buffer;
+  }
+
+  speak(text, locked = false) {
+    if (!voice || !text.trim()) return;
+    const u = new SpeechSynthesisUtterance(text), v = currentVoice(), round = this.round;
     if (v) { u.voice = v; u.lang = v.lang; }
-    speechSynthesis.speak(u);
+    [u.rate, u.pitch] = DELIVERY[this.tone] || [1, 1];
+    let done = this.heard;
+    u.onstart = () => { if (round === this.round) done = this.heard; };
+    u.onboundary = e => { if (round === this.round) this.heard = done + text.slice(0, e.charIndex); };
+    u.onend = u.onerror = () => { if (round !== this.round) return; this.heard = done + text; this.talking--; this.locked -= locked; };
+    this.talking++; this.locked += locked; speechSynthesis.speak(u);
+  }
+  // Stop talking at once, and tell the server which words were actually heard.
+  interrupt() {
+    if (!this.talking) return;
+    const heard = this.heard; this.cutTurn = this.turn; this.reset(); speechSynthesis.cancel();
+    this.ws.send(JSON.stringify({type:'interrupt', utteranceUntilInterrupt: heard.trim(), durationUntilInterruptMs: 0}));
+  }
+  send(text) {
+    if (this.ws.readyState !== 1) { say('Still connecting. Try again in a moment.'); return false; }
+    this.interrupt(); this.buffer = ''; this.show('');
+    this.ws.send(JSON.stringify({type:'prompt', voicePrompt:text, lang:'en-US', last:true}));
+    setTimeout(() => refresh(true).catch(() => {}), 60);
+    return true;
+  }
+
+  // ---- hands-free: listen all the time, even while the agent talks ----
+  toggleMic() { this.listening ? this.stopMic() : this.startMic(); if ($('mic')) $('mic').textContent = this.listening ? 'Stop listening' : 'Talk hands-free'; }
+  stopMic() { this.listening = false; clearTimeout(this.pause); this.said = ''; this.rec?.abort(); this.show(''); }
+  startMic() {
+    this.listening = true; this.said = ''; this.show('Listening. Use headphones, so the agent doesn\'t hear itself.');
+    const r = this.rec = new Recognition(); r.lang = 'en-US'; r.continuous = true; r.interimResults = true;
+    r.onresult = e => { let interim = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; e.results[i].isFinal ? this.hear(t, true) : interim += t; } if (interim) this.hear(interim, false); };
+    r.onerror = e => { if (['not-allowed','service-not-allowed','audio-capture'].includes(e.error)) { say('Microphone: ' + e.error); this.stopMic(); } };
+    r.onend = () => { if (this.listening) try { r.start(); } catch {} };   // browsers stop listening after a while
+    r.start();
+  }
+  hear(text, final) {
+    text = text.trim(); if (!text || this.locked) return;   // the AI introduction always plays in full
+    if (this.talking) {
+      const w = wordsOf(text), own = new Set(wordsOf(this.full));
+      const echo = w.length > 1 && w.filter(x => own.has(x)).length / w.length > .7;
+      if (echo || BACKCHANNEL.test(text) || !(CUT_IN.test(text) || w.length >= 3)) return;  // not a real interruption
+      this.interrupt();
+    }
+    if (final) this.said = `${this.said} ${text}`.trim();
+    this.show('You: ' + (final ? this.said : `${this.said} ${text}`));
+    clearTimeout(this.pause);
+    // Wait a little after they stop, and longer if the sentence sounds unfinished.
+    if (this.said) this.pause = setTimeout(() => { const t = this.said; this.said = ''; this.send(t); }, !final ? 2500 : UNFINISHED.test(this.said) ? 1800 : 700);
   }
 }
 
@@ -215,7 +295,9 @@ function fillVoices(select) {
 }
 function voicePicker() {
   const select = el('select', {id: 'voices', title: 'Agent voice', onchange: () => {
-    chosen = select.value; try { localStorage.setItem('voice', chosen); } catch {} speakLast(); }});
+    chosen = select.value; try { localStorage.setItem('voice', chosen); } catch {}
+    speechSynthesis.cancel(); if (live) live.talking = 0;
+    const u = new SpeechSynthesisUtterance('Hi, this is how I sound.'); u.voice = currentVoice(); speechSynthesis.speak(u); }});
   select.setAttribute('aria-label', 'Agent voice');
   fillVoices(select);
   return select;
@@ -237,6 +319,6 @@ $('file').onchange = attempt(async e => {
   await refresh(true); say(`${r.added} added, ${r.merged} merged` + (r.errors.length ? `, ${r.errors.length} skipped. ${r.errors[0]}` : ''));
 });
 attempt(refresh)(true);
-setInterval(() => { if (!busy) refresh().catch(() => {}); }, 2500);
+setInterval(() => refresh().catch(() => {}), 2500);
 </script>
 </html>

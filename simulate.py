@@ -1,9 +1,10 @@
-"""Simulate a busy campaign: python simulate.py 100
+"""Simulate a busy campaign of live, interruptible calls: python simulate.py 100
 
 Runs the real app, database and webhooks, but Twilio, Claude and the people
 answering are all simulated. It calls nobody and costs nothing.
 """
 import asyncio
+import json
 import logging
 import random
 import sys
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 import httpx
 import uvicorn
 from twilio.request_validator import RequestValidator
+from websockets.asyncio.client import connect
 
 from sales_ai.agent import Agent
 from sales_ai.config import Settings, load_settings
@@ -25,41 +27,58 @@ from sales_ai.main import create_app
 from sales_ai.service import SalesAI
 
 PORT, PUBLIC = 8765, "https://simulation.example"
-CLAUDE_SECONDS, TALK_SECONDS = 1.5, (2, 5)
+CLAUDE_SECONDS, TALK_SECONDS = 1.0, (2, 5)
 PEOPLE = [["Yes, go ahead", "Tuesday at 3 pm works"], ["Can you email me something?", "Sure, it's me@shop.example"],
           ["Not interested, thanks"], ["Who is this?", "No thanks"], ["Please stop calling me"], None]  # None = no answer
 
 
 class SlowAgent(Agent):
     """The backup rules, with a delay standing in for Claude's thinking time."""
-    def decide(self, lead, turns):
-        time.sleep(CLAUDE_SECONDS)
-        return super().decide(lead, turns)
+    async def stream(self, lead, turns):
+        await asyncio.sleep(CLAUDE_SECONDS)
+        async for item in super().stream(lead, turns):
+            yield item
 
 
-async def person(web: httpx.AsyncClient, call_id: int, waits: list, errors: list) -> None:
+async def person(web: httpx.AsyncClient, ai: SalesAI, call_id: int, waits: list, errors: list) -> None:
     """Plays Twilio plus one person who picks up the phone."""
-    async def webhook(path: str, form: dict) -> str:
+    async def webhook(path: str, form: dict) -> None:
         signature = RequestValidator("simulated").compute_signature(PUBLIC + path, form)
-        start = time.perf_counter()
-        r = await web.post(path, data=form, headers={"X-Twilio-Signature": signature})
-        if "turn" in path:
-            waits.append(time.perf_counter() - start)
-        r.raise_for_status()
-        return r.text
+        (await web.post(path, data=form, headers={"X-Twilio-Signature": signature})).raise_for_status()
+
+    async def talk(lines: list[str]) -> None:
+        async with connect(f"ws://127.0.0.1:{PORT}/live/{call_id}/{ai.live_token(call_id)}") as ws:
+            for line in lines:
+                await asyncio.sleep(random.uniform(*TALK_SECONDS))
+                if random.random() < 0.3:  # some people talk over the agent
+                    await ws.send(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": "Hi"}))
+                await ws.send(json.dumps({"type": "prompt", "voicePrompt": line, "last": True}))
+                start = time.perf_counter()
+                while True:
+                    reply = json.loads(await asyncio.wait_for(ws.recv(), 30))
+                    if reply["type"] == "end":
+                        return
+                    if reply["token"] and "AI assistant" not in reply["token"] and "stop calling" not in reply["token"]:
+                        waits.append(time.perf_counter() - start)
+                        break
+            async for _ in ws:  # listen to the goodbye until the agent hangs up
+                pass
     try:
         await asyncio.sleep(random.uniform(1, 3))
         lines = random.choice(PEOPLE)
         if lines:
             await webhook(f"/twilio/answer?call_id={call_id}", {"CallSid": "x"})
-            for n, line in enumerate(lines, start=1):
-                await asyncio.sleep(random.uniform(*TALK_SECONDS))
-                if "<Hangup" in await webhook(f"/twilio/turn?call_id={call_id}&n={n}", {"SpeechResult": line}):
-                    break
-        await webhook(f"/twilio/status?call_id={call_id}",
-                      {"CallStatus": "completed" if lines else "no-answer", "CallDuration": "20"})
+            hangs_up = asyncio.create_task(asyncio.wait_for(talk(lines), 60))
+            while not hangs_up.done() and ai.call(call_id)["status"] == "active":
+                await asyncio.sleep(0.3)
+            hangs_up.cancel()
+            await asyncio.gather(hangs_up, return_exceptions=True)
+            if not hangs_up.cancelled() and hangs_up.exception():
+                errors.append(repr(hangs_up.exception()))
     except Exception as e:
         errors.append(repr(e))
+    await webhook(f"/twilio/status?call_id={call_id}",
+                  {"CallStatus": "completed" if lines else "no-answer", "CallDuration": "20"})
 
 
 async def main(lines: int) -> None:
@@ -67,6 +86,7 @@ async def main(lines: int) -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         s = Settings(twilio_sid="AC", twilio_token="simulated", twilio_number="+15550000000", public_base_url=PUBLIC,
                      admin_password="x", allowed_numbers=["*"], call_start_hour=0, call_end_hour=24,
+                     live_conversation=True,
                      max_concurrent_calls=lines, calls_per_second=80, db_path=str(Path(folder) / "sim.db"),
                      campaign=load_settings().campaign)
         phone, placed = Phone(s), []
@@ -91,7 +111,7 @@ async def main(lines: int) -> None:
                                      limits=httpx.Limits(max_connections=None)) as web:
             while ai.campaign_running or ai.active_calls():
                 while len(calls) < len(placed):
-                    calls.append(asyncio.create_task(person(web, placed[len(calls)], waits, errors)))
+                    calls.append(asyncio.create_task(person(web, ai, placed[len(calls)], waits, errors)))
                 busiest = max(busiest, ai.active_calls())
                 await asyncio.sleep(0.1)
             await asyncio.gather(*calls)

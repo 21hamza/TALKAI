@@ -27,7 +27,7 @@ python run.py
 
 Open http://127.0.0.1:8000, choose **Import CSV**, pick `sample_leads.csv`, then **Start demo call**.
 
-Without an API key, a simple rule-based agent answers. To use Claude, put your `ANTHROPIC_API_KEY` in `.env` and restart. Each reply is labelled "Claude" or "Backup rules", so you can see which one answered. **Speak** lets you talk instead of type.
+Without an API key, a simple rule-based agent answers. To use Claude, put your `ANTHROPIC_API_KEY` in `.env` and restart. Each reply is labelled "Claude" or "Backup rules", so you can see which one answered. **Talk hands-free** lets you speak instead of type, and you can interrupt the agent at any time.
 
 **For the most natural demo voice, use Microsoft Edge.** The demo speaks with the voices your browser provides, and Edge includes voices marked "Natural". The best one is picked for you, and you can change it in the voice list during a call. Phone calls use a separate voice, set by `TWILIO_VOICE` in `.env`.
 
@@ -39,7 +39,7 @@ Leads (CSV or form)
    v
 Campaign picks the best leads  ->  consent, allowed number, calling hours, do-not-call
    v
-Twilio places the call  <->  /twilio/turn  <->  Claude chooses the reply and the action
+Twilio places the call  <->  live.py  <->  Claude chooses the mood, action, tone and reply
    v                                            (backup rules if Claude fails)
 Call ends
    v
@@ -50,6 +50,7 @@ Task queue: summary and score -> HubSpot, text with booking link, or email
 | File | Job |
 |---|---|
 | `sales_ai/agent.py` | Prompt, Claude request, backup rules, call summary |
+| `sales_ai/live.py` | Live conversation: when to talk, stop, wait and hang up |
 | `sales_ai/service.py` | Leads, calling rules, conversation, task queue, worker |
 | `sales_ai/integrations.py` | Twilio, HubSpot and email |
 | `sales_ai/main.py` | Dashboard, API and Twilio webhooks |
@@ -60,7 +61,10 @@ Task queue: summary and score -> HubSpot, text with booking link, or email
 ## Design decisions
 
 - **Claude returns JSON in a fixed schema.** The code acts on `action`, never on free text, and checks it. For example, a meeting without a time is not booked.
-- **A call never goes silent.** Claude gets 8 seconds. If it fails, rules answer that turn.
+- **The decision comes before the words.** Claude writes its action first and its reply last, so the app can check the action before the first word is spoken.
+- **Agreements survive a hang-up.** A booked meeting is saved the moment it is agreed, even if the person hangs up during the goodbye.
+- **The AI introduction can't be interrupted**, so everyone hears that they are talking to an AI.
+- **A call never goes silent.** Claude gets 6 to 8 seconds. If it fails, rules answer that turn.
 - **Opt-outs don't depend on AI.** "Stop calling" is matched in code before Claude sees it, and that lead is blocked for good.
 - **Repeated webhooks are harmless.** Turns are numbered and unique in the database, so a repeated request gets the stored reply.
 - **Nobody is called or texted twice by accident.** The database allows one active call per lead, and a call's result is saved in the same step that ends it. Placing a call is never retried automatically. A text or email interrupted by a crash is flagged for a person.
@@ -74,6 +78,25 @@ Task queue: summary and score -> HubSpot, text with booking link, or email
 4. Restart, add yourself as a lead, tick the consent box and choose **Call their phone**.
 
 Nothing needs configuring in Twilio itself: the app sends the webhook address with each call. 
+## Natural conversation on phone calls
+
+Without this, phone calls take turns like a walkie-talkie. With it:
+
+- **You can interrupt.** The agent stops, and Claude is told exactly which words you heard.
+- **It waits for you to finish**, judging from meaning as well as silence. If you pause and carry on, it treats both parts as one thought.
+- **"Uh-huh" doesn't stop it.**
+- **It replies faster**, because Claude's words are spoken as they are written.
+- **Its voice has emotion.** Claude picks a tone for each reply, such as calm or cheerful, to suit how you seem to feel.
+- **It doesn't hang up on you.** If you speak during the goodbye, the conversation continues.
+
+Browser demo calls always work this way. To switch it on for phone calls:
+
+1. Get one normal call working first (see above).
+2. In the Twilio Console, open the Voice settings and accept the **Predictive and Generative AI/ML Features Addendum**.
+3. Set `LIVE_CONVERSATION=true` in `.env` and restart.
+
+This uses Twilio Conversation Relay, which is charged per minute on top of the call. To change the voice, set `LIVE_VOICE` to an ElevenLabs voice ID followed by `-v4`. Other voices work, but only ElevenLabs v3 and v4 follow the tone directions. If live mode fails at the start of a call, the app tries to carry on in the simple mode.
+
 ## Run a campaign
 
 Import your leads, then choose **Start campaign** on the dashboard. The app calls everyone who has consent, best score first, on several lines at once. The **Interested** tab shows only people who booked a meeting or asked for information, and **Download CSV** gives that list to a salesperson.
@@ -88,7 +111,7 @@ To see it under load without calling anyone:
 python simulate.py 100
 ```
 
-This runs 100 simulated calls at once through the real webhooks and database. Twilio, Claude and the people are stand-ins.
+This runs 100 simulated live calls at once, including interruptions, through the real webhooks, WebSockets and database. Twilio, Claude and the people are stand-ins.
 
 
 ## Before calling anyone else
@@ -106,8 +129,9 @@ The tests use stand-ins for Claude, Twilio and HubSpot, so they cost nothing and
 
 ## Limits
 
-- One server with SQLite. In simulations it handled 200 calls at once smoothly, and replies started to lag at around 440. Thousands would need PostgreSQL and several servers.
-- The prospect can't interrupt the agent mid-sentence. That would need Twilio Media Streams.
+- One server with SQLite. In simulations it handled 200 live calls at once without slowing down. Thousands would need PostgreSQL and several servers.
+- Mood is judged from words only. The app never hears tone of voice, so it can miss sarcasm or a quiet sigh.
+- In the browser demo, use headphones for hands-free talking. Without them the agent can hear itself.
 - Meeting times are saved as spoken. They are not written to a calendar.
 - Voicemail is not detected.
 - Phone conversations are stored as text in `sales_ai.db`. Delete them when you no longer need them.

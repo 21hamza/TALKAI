@@ -7,7 +7,7 @@ import httpx
 from twilio.http.http_client import TwilioHttpClient
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client
-from twilio.twiml.voice_response import Gather, VoiceResponse
+from twilio.twiml.voice_response import Connect, Gather, VoiceResponse
 
 from .config import Settings
 
@@ -49,6 +49,28 @@ class Phone:
         r = VoiceResponse()
         r.say(text, voice=self.s.voice)
         r.hangup()
+        return str(r)
+
+    @staticmethod
+    def hang_up() -> str:
+        r = VoiceResponse()
+        r.hangup()
+        return str(r)
+
+    def live(self, call_id: int, token: str) -> str:
+        """TwiML: hand the call to Conversation Relay, which talks to live.py over a WebSocket."""
+        r = VoiceResponse()
+        connect = Connect(action=f"/twilio/live-ended?call_id={call_id}", method="POST")
+        connect.conversation_relay(
+            url=f"{self.s.public_base_url.replace('https://', 'wss://', 1)}/live/{call_id}/{token}",
+            language=self.s.speech_language, tts_provider=self.s.live_voice_provider, voice=self.s.live_voice,
+            interruptible="speech",           # stop talking when the prospect starts
+            interrupt_sensitivity="medium",   # but not for every small noise
+            ignoreBackchannel="true",         # or for "uh-huh"
+            echo_prompt_filtering="true",     # or for the agent's own voice
+            turn_detection="true",            # judge from meaning whether they have finished
+            hints=f"{self.s.campaign['company']},{self.s.campaign['agent_name']}")
+        r.append(connect)
         return str(r)
 
     @staticmethod

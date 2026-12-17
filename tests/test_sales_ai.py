@@ -396,13 +396,13 @@ def test_dashboard_needs_password_and_header(tmp_path):
     assert web.post("/api/leads", json=body, headers=auth | H).status_code == 200
 
 
-def test_demo_call_through_the_api(tmp_path):
-    web = TestClient(create_app(make(tmp_path)))
-    lead = web.post("/api/leads", json={"name": "A B", "phone": PHONE}, headers=H).json()["id"]
-    call = web.post(f"/api/leads/{lead}/demo", headers=H).json()["call_id"]
-    assert web.post(f"/api/calls/{call}/say", json={"n": 1, "text": "not interested"}, headers=H).json()["ends_call"]
-    assert web.get(f"/api/leads/{lead}").json()["calls"][0]["outcome"] == "not_interested"
-    assert web.post(f"/api/leads/{lead}/call", headers=H).status_code == 409
+def test_old_database_is_upgraded(tmp_path):
+    ai = make(tmp_path)
+    with ai.db.connect() as c:
+        c.execute("ALTER TABLE turns DROP COLUMN mood")
+    ai = make(tmp_path)  # the app starts again
+    ai.start_call(add(ai), "demo")
+    assert ai.turns(1)[0]["mood"] == ""
 
 
 def test_public_url_requires_a_password():

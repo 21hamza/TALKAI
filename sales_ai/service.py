@@ -1,8 +1,11 @@
 """The core logic: leads, conversations, follow-up tasks and the background worker."""
 import csv
+import hashlib
+import hmac
 import html
 import io
 import logging
+import secrets
 import sqlite3
 import threading
 from datetime import datetime
@@ -10,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import phonenumbers
 
-from .agent import Agent
+from .agent import Agent, Decision
 from .config import Settings
 from .db import Database, now
 from .integrations import HubSpot, Phone, send_email
@@ -41,6 +44,7 @@ class SalesAI:
         self.phone = phone or Phone(settings)
         self.hubspot = hubspot or (HubSpot(settings.hubspot_token) if settings.hubspot_token else None)
         self.mailer = mailer
+        self._live_key = secrets.token_bytes(32)
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self.campaign_running = settings.auto_dial
@@ -103,7 +107,7 @@ class SalesAI:
                                      lead_id, channel, now())
         except sqlite3.IntegrityError:
             raise Refused("This lead is already on a call") from None
-        self._add_turn(call_id, 0, "agent", self.agent.opening(lead), "script")
+        self._add_turn(call_id, 0, "agent", " ".join(self.agent.opening(lead)), "script")
         if channel == "phone":
             self.db.run("UPDATE leads SET attempts = attempts + 1 WHERE id = ?", lead_id)
             try:
@@ -155,10 +159,8 @@ class SalesAI:
         lead, turns = self.lead(call["lead_id"]), self.turns(call_id)
         outcome, d = "", None
         if not text.strip():
-            silent_before = any(t["n"] == n - 1 and t["role"] == "prospect" and not t["text"] for t in turns)
-            reply, source = "Sorry, I didn't catch that. Could you say it again?", "script"
-            if silent_before:
-                reply, outcome = "I can't hear you, so I'll try another time. Goodbye.", "no_outcome"
+            reply, outcome = self.after_silence(n, turns)
+            source = "script"
         else:
             d = self.agent.decide(lead, turns)
             reply, source, outcome = d.reply, d.source, ACTION_OUTCOME.get(d.action, "")
@@ -172,6 +174,45 @@ class SalesAI:
             self.finish(call_id, outcome, d.meeting_time if d else "")
         return self.db.one("SELECT * FROM turns WHERE call_id=? AND n=? AND role='agent'", call_id, n)
 
+    @staticmethod
+    def after_silence(n: int, turns: list[dict]) -> tuple[str, str]:
+        if any(t["n"] == n - 1 and t["role"] == "prospect" and not t["text"] for t in turns):
+            return "I can't hear you, so I'll try another time. Goodbye.", "no_outcome"
+        return "Sorry, I didn't catch that. Could you say it again?", ""
+
+    # ---- live conversation (used by live.py) ------------------------------
+    def live_token(self, call_id: int) -> str:
+        """Part of the WebSocket address, so only Twilio or the dashboard can join a call."""
+        return hmac.new(self._live_key, str(call_id).encode(), hashlib.sha256).hexdigest()
+
+    def call(self, call_id: int) -> dict | None:
+        return self.db.one("SELECT * FROM calls WHERE id = ?", call_id)
+
+    def save_prospect(self, call_id: int, n: int, text: str) -> None:
+        self.db.run("INSERT INTO turns (call_id, n, role, text, created_at) VALUES (?,?,'prospect',?,?) "
+                    "ON CONFLICT (call_id, n, role) DO UPDATE SET text = excluded.text", call_id, n, text, now())
+
+    def save_reply(self, call_id: int, n: int, text: str, source: str, ends: bool, interrupted: bool) -> None:
+        self.db.run("INSERT INTO turns (call_id, n, role, text, source, ends_call, interrupted, created_at) "
+                    "VALUES (?,?,'agent',?,?,?,?,?) ON CONFLICT (call_id, n, role) DO UPDATE SET "
+                    "text = excluded.text, ends_call = excluded.ends_call, interrupted = excluded.interrupted",
+                    call_id, n, text, source, int(ends), int(interrupted), now())
+
+    def apply_decision(self, call_id: int, lead_id: int, n: int, d: Decision) -> str:
+        """Save what was decided straight away, so it survives the prospect hanging up mid-goodbye."""
+        outcome = ACTION_OUTCOME.get(d.action, "")
+        if d.mood:
+            self.db.run("UPDATE turns SET mood = ? WHERE call_id=? AND n=? AND role='prospect'", d.mood, call_id, n)
+        if d.email:
+            self.db.run("UPDATE leads SET email = ? WHERE id = ?", d.email, lead_id)
+        if outcome:
+            self.set_pending(call_id, outcome, d.meeting_time if outcome == "meeting" else "")
+        return outcome
+
+    def set_pending(self, call_id: int, outcome: str, meeting_time: str = "") -> None:
+        self.db.run("UPDATE calls SET pending_outcome=?, meeting_time=? WHERE id=? AND status='active'",
+                    outcome, meeting_time, call_id)
+
     def finish(self, call_id: int, outcome: str, meeting_time: str = "", duration: int | None = None) -> None:
         """End a call once, however many times this is called.
 
@@ -182,8 +223,14 @@ class SalesAI:
         with self.db.connect() as c:
             if duration is not None:
                 c.execute("UPDATE calls SET duration = ? WHERE id = ?", (duration, call_id))
-            ended = c.execute("UPDATE calls SET status='ended', outcome=?, meeting_time=?, ended_at=? "
-                              "WHERE id=? AND status='active'", (outcome, meeting_time, now(), call_id)).rowcount
+            if outcome in ("no_outcome", "failed"):
+                # They may have hung up, or the line dropped, after something was already agreed.
+                agreed = c.execute("SELECT pending_outcome FROM calls WHERE id=?", (call_id,)).fetchone()
+                spoke = c.execute("SELECT 1 FROM turns WHERE call_id=? AND role='prospect'", (call_id,)).fetchone()
+                outcome = (agreed and agreed["pending_outcome"]) or ("no_outcome" if spoke else outcome)
+            ended = c.execute("UPDATE calls SET status='ended', outcome=?, ended_at=?, "
+                              "meeting_time=COALESCE(NULLIF(?, ''), meeting_time) WHERE id=? AND status='active'",
+                              (outcome, now(), meeting_time, call_id)).rowcount
             if not ended:
                 return
             lead = c.execute("SELECT l.id, l.attempts FROM leads l JOIN calls c ON c.lead_id=l.id WHERE c.id=?",

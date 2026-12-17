@@ -27,6 +27,11 @@ class Settings:
     public_base_url: str = ""
     voice: str = "Google.en-US-Chirp3-HD-Aoede"
     speech_language: str = "en-US"
+    # Live conversation: interruptions, natural turn-taking and an expressive voice
+    live_conversation: bool = False
+    live_voice_provider: str = "ElevenLabs"
+    live_voice: str = "UgBBYS2sOqTuMpoF3BR0-v4"
+    max_live_turns: int = 30
     # Calling rules
     allowed_numbers: list[str] = field(default_factory=list)  # empty = nobody, "*" = any
     auto_dial: bool = False
@@ -83,6 +88,9 @@ def load_settings() -> Settings:
         public_base_url=env("PUBLIC_BASE_URL", "").rstrip("/"),
         voice=env("TWILIO_VOICE") or "Google.en-US-Chirp3-HD-Aoede",
         speech_language=env("SPEECH_LANGUAGE") or "en-US",
+        live_conversation=_flag("LIVE_CONVERSATION"),
+        live_voice_provider=env("LIVE_VOICE_PROVIDER") or "ElevenLabs",
+        live_voice=env("LIVE_VOICE") or "UgBBYS2sOqTuMpoF3BR0-v4",
         allowed_numbers=[n.strip() for n in env("ALLOWED_NUMBERS", "").split(",") if n.strip()],
         auto_dial=_flag("AUTO_DIAL"),
         max_concurrent_calls=max(1, int(env("MAX_CONCURRENT_CALLS") or 2)),

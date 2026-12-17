@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS calls (
   channel TEXT NOT NULL,                  -- demo | phone
   status TEXT NOT NULL DEFAULT 'active',  -- active | ended
   outcome TEXT NOT NULL DEFAULT '',
+  pending_outcome TEXT NOT NULL DEFAULT '', -- agreed during a live call, saved in case they hang up
   meeting_time TEXT NOT NULL DEFAULT '',
   summary TEXT NOT NULL DEFAULT '',
   twilio_sid TEXT NOT NULL DEFAULT '',
@@ -43,6 +44,8 @@ CREATE TABLE IF NOT EXISTS turns (
   text TEXT NOT NULL,
   source TEXT NOT NULL DEFAULT '',        -- script | claude | rules
   ends_call INTEGER NOT NULL DEFAULT 0,
+  interrupted INTEGER NOT NULL DEFAULT 0, -- the text is only what the prospect heard
+  mood TEXT NOT NULL DEFAULT '',          -- how the prospect seems, judged from their words
   created_at REAL NOT NULL,
   UNIQUE (call_id, n, role)
 );
@@ -58,6 +61,13 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 """
 
+# Added after the first version, so older databases are upgraded when the app starts.
+NEW_COLUMNS = [
+    ("calls", "pending_outcome TEXT NOT NULL DEFAULT ''"),
+    ("turns", "interrupted INTEGER NOT NULL DEFAULT 0"),
+    ("turns", "mood TEXT NOT NULL DEFAULT ''"),
+]
+
 
 class Database:
     def __init__(self, path: str):
@@ -65,6 +75,9 @@ class Database:
         with self.connect() as c:
             c.execute("PRAGMA journal_mode = WAL")
             c.executescript(SCHEMA)
+            for table, column in NEW_COLUMNS:
+                if column.split()[0] not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
     @contextmanager
     def connect(self):

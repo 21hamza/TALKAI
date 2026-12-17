@@ -5,12 +5,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio.to_thread
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 
 from .config import load_settings
+from .live import LiveCall
 from .service import Refused, SalesAI
 
 STATIC = Path(__file__).parent / "static"
@@ -28,11 +29,6 @@ class LeadIn(BaseModel):
 
 class CsvIn(BaseModel):
     csv: str = Field(max_length=2_000_000)
-
-
-class SayIn(BaseModel):
-    n: int = Field(ge=1)
-    text: str = Field(max_length=1000)
 
 
 def create_app(service: SalesAI | None = None) -> FastAPI:
@@ -80,6 +76,7 @@ def create_app(service: SalesAI | None = None) -> FastAPI:
         return {
             "company": ai.s.campaign["company"],
             "connected": {"Claude": bool(ai.agent.client), "Phone": ai.s.phone_enabled,
+                          "Live phone conversation": ai.s.phone_enabled and ai.s.live_conversation,
                           "HubSpot": bool(ai.hubspot), "Email": ai.s.email_enabled},
             "leads": ai.db.all("SELECT * FROM leads ORDER BY status='do_not_call', score IS NULL, score DESC, id"),
             "stats": ai.db.one("""SELECT COUNT(*) calls, COALESCE(SUM(outcome='meeting'),0) meetings,
@@ -95,6 +92,8 @@ def create_app(service: SalesAI | None = None) -> FastAPI:
         calls = ai.db.all("SELECT * FROM calls WHERE lead_id = ? ORDER BY id DESC", lead_id)
         for call in calls:
             call["turns"] = ai.turns(call["id"])
+            if call["status"] == "active" and call["channel"] == "demo":
+                call["live_token"] = ai.live_token(call["id"])
             call["tasks"] = ai.db.all("SELECT * FROM tasks WHERE call_id = ? ORDER BY id", call["id"])
         return {"lead": ai.lead(lead_id), "calls": calls}
 
@@ -130,13 +129,6 @@ def create_app(service: SalesAI | None = None) -> FastAPI:
     def phone_call(lead_id: int):
         return {"call_id": ai.start_call(lead_id, "phone")}
 
-    @admin.post("/api/calls/{call_id}/say")
-    def say(call_id: int, body: SayIn):
-        call = ai.db.one("SELECT channel FROM calls WHERE id = ?", call_id)
-        if not call or call["channel"] != "demo":
-            raise Refused("Only demo calls can be typed into")
-        return ai.hear(call_id, body.n, body.text)
-
     @admin.post("/api/calls/{call_id}/hangup")
     def hang_up(call_id: int):
         call = ai.db.one("SELECT channel FROM calls WHERE id = ?", call_id)
@@ -151,6 +143,22 @@ def create_app(service: SalesAI | None = None) -> FastAPI:
         return {"ok": True}
 
     app.include_router(admin)
+
+    # ---- live conversation, for Twilio and the browser demo --------------
+    connected: set[int] = set()
+
+    @app.websocket("/live/{call_id}/{token}")
+    async def live(ws: WebSocket, call_id: int, token: str):
+        call = ai.call(call_id) if secrets.compare_digest(token.encode(), ai.live_token(call_id).encode()) else None
+        if not call or call["status"] != "active" or call_id in connected:
+            await ws.close(1008)
+            return
+        connected.add(call_id)
+        try:
+            await ws.accept()
+            await LiveCall(ai, call, ws.send_json).run(ws.iter_text())
+        finally:
+            connected.discard(call_id)
 
     # ---- Twilio ----------------------------------------------------------
     async def twilio_form(request: Request) -> dict:
@@ -168,6 +176,8 @@ def create_app(service: SalesAI | None = None) -> FastAPI:
 
     @app.post("/twilio/answer")
     def answer(call_id: int, form: dict = Depends(twilio_form)):
+        if ai.s.live_conversation:
+            return twiml(ai.phone.live(call_id, ai.live_token(call_id)))
         return twiml(ai.phone.say_and_listen(ai.turns(call_id)[0]["text"], call_id, 1))
 
     @app.post("/twilio/turn")
@@ -178,6 +188,20 @@ def create_app(service: SalesAI | None = None) -> FastAPI:
         if reply["ends_call"]:
             return twiml(ai.phone.say_and_hang_up(reply["text"]))
         return twiml(ai.phone.say_and_listen(reply["text"], call_id, n + 1))
+
+    @app.post("/twilio/live-ended")
+    def live_ended(call_id: int, form: dict = Depends(twilio_form)):
+        """Conversation Relay has finished. If it broke, carry on the simple way instead of hanging up."""
+        call, turns = ai.call(call_id), ai.turns(call_id)
+        broke = form.get("ErrorCode") or form.get("SessionStatus") == "failed"
+        if call and call["status"] == "active" and broke and not call["pending_outcome"]:
+            logging.getLogger(__name__).error("Conversation Relay failed on call %s: %s %s", call_id,
+                                              form.get("ErrorCode"), form.get("ErrorMessage"))
+            n = max(t["n"] for t in turns) + 1
+            text = turns[0]["text"] if n == 1 else "Sorry, the line dropped for a second. Could you say that again?"
+            return twiml(ai.phone.say_and_listen(text, call_id, n))
+        ai.finish(call_id, "no_outcome")
+        return twiml(ai.phone.hang_up())
 
     @app.post("/twilio/status")
     def status(call_id: int, form: dict = Depends(twilio_form)):
